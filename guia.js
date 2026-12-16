@@ -157,6 +157,8 @@ function listResults(){
       clearTimeout(highlightTimer);
       one('.found')?.classList.remove('found');
       const target=document.getElementById(entry.id);
+      if (target.closest('dl')) expandReference(target);
+      if (entry.id==='cierre' && term) showAllChecks();
       const hit = term && !normalize(entry.title).includes(term)
         ? all('p,li,th,.cmd,td:not(:has(.cmd)),.alternative,dd',target)
             .find(el=>normalize(el.textContent).includes(term))
@@ -217,10 +219,177 @@ if (typeof search.showModal==='function'){
         if(menu.open){ menu.open=false; one('summary',menu).focus(); }
       }
     }
-    if((event.metaKey || event.ctrlKey) && event.key.toLowerCase()==='k'){
+    if((event.metaKey || event.ctrlKey) && event.key.toLowerCase()==='k' && !one('.sheet[open]')){
       event.preventDefault();
       if(search.open)query.select();
       else openSearch();
     }
   });
 }
+
+// The unfiltered table remains available in the original document and in print.
+const rows=all('#cierre tbody tr');
+const kinds=['rust','python','docs','docs','docs','commit','firma'];
+const table=one('#cierre table');
+table.before(one('#selector').content.cloneNode(true));
+const selectors=all('.chips button');
+const allChecks=one('#ver-todo');
+function refreshChecks(){
+  const requested=selectors.filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.dataset.kind);
+  rows.forEach((row,i)=>{row.hidden=requested.length>0 && !requested.includes(kinds[i])});
+  const visible=rows.filter(row=>!row.hidden);
+  const number=visible.reduce((n,row)=>n+all('.cmd',row).length,0);
+  allChecks.disabled=!requested.length;
+  const count=number===1?'1 comando':number+' comandos';
+  one('#recuento').textContent=count+' · '+(requested.length
+    ?'Los filtros se pueden combinar.':'Selecciona uno o varios tipos de cambio.');
+  scheduleUpdate();
+}
+function showAllChecks(){
+  selectors.forEach(b=>b.setAttribute('aria-pressed','false'));
+  refreshChecks();
+}
+selectors.forEach(b=>b.addEventListener('click',()=>{
+  b.setAttribute('aria-pressed',String(b.getAttribute('aria-pressed')!=='true'));
+  refreshChecks();
+}));
+allChecks.addEventListener('click',showAllChecks);
+refreshChecks();
+all('.cmd code').forEach(code=>{
+  const parts=code.textContent.split(/(<[^>]+>|--[a-z-]+|\/)/g);
+  code.replaceChildren();
+  parts.forEach(part=>{
+    if(part.startsWith('--')||part.startsWith('<')){
+      const token=document.createElement('span');
+      token.className=part.startsWith('--')?'flag':'placeholder';
+      token.textContent=part;
+      code.append(token);
+    }else{
+      code.append(part);
+      if(part==='/')code.append(document.createElement('wbr'));
+    }
+  });
+});
+
+// Reading a reference from the article leaves the current position untouched.
+const refs=all('#referencias dl>div');
+const task=one('#tarea');
+const sheet=one('#ficha');
+function expandReference(row,expand=true){
+  row.classList.toggle('expanded',expand);
+  one('button.refbutton',row).setAttribute('aria-expanded',String(expand));
+  scheduleUpdate();
+}
+function followReference(){
+  const target=refs.find(ref=>'#'+ref.id===location.hash);
+  if(!target)return;
+  expandReference(target);
+  requestAnimationFrame(()=>target.scrollIntoView({block:'start'}));
+}
+refs.forEach(ref=>{
+  const heading=one('dt',ref);
+  const details=one('dd',ref);
+  const button=document.createElement('button');
+  details.id='detalle-'+ref.id;
+  button.className='refbutton';
+  button.setAttribute('aria-controls',details.id);
+  button.setAttribute('aria-expanded','false');
+  button.append(heading.textContent);
+  button.insertAdjacentHTML('beforeend',icon('add'));
+  button.addEventListener('click',()=>expandReference(ref,!ref.classList.contains('expanded')));
+  heading.replaceChildren(button);
+  ref.classList.add('fold');
+});
+addEventListener('hashchange',followReference);
+if(location.hash)followReference();
+
+function updateFeedback(dialog,text) {
+  const box=one('.copy-status',dialog);
+  clearTimeout(dialog.resetNotice);
+  box.textContent=text;
+  if(text)dialog.resetNotice=setTimeout(()=>{box.textContent=''},2600);
+}
+function displaySheet(dialog){
+  closeMenus();
+  updateFeedback(dialog,'');
+  dialog.showModal();
+  dialog.scrollTop=0;
+}
+function readRef(ref){
+  one('#nombre-ficha').textContent=one('dt',ref).textContent;
+  one('#explicacion').textContent=one('dd',ref).firstChild.textContent;
+  const code=one('code',ref);
+  one('#ruta').textContent=code.textContent;
+  one('#detalle').href='#'+ref.id;
+  displaySheet(sheet);
+}
+const allowNative = e=>e.metaKey||e.ctrlKey||e.altKey||e.shiftKey;
+if(typeof sheet.showModal==='function'){
+  const taskLink=document.createElement('a');
+  taskLink.href='#plantilla';
+  taskLink.textContent='Preparar tarea';
+  one('#plantilla dd').append(taskLink);
+  all('article a:not(.pinlink),[data-task],#plantilla dd a').forEach(link=>{
+    const ref=refs.find(r=>'#'+r.id===link.hash);
+    if(!ref)return;
+    link.setAttribute('aria-haspopup','dialog');
+    link.addEventListener('click',event=>{
+      if(allowNative(event))return;
+      event.preventDefault();
+      if(ref.id==='plantilla')displaySheet(task);
+      else readRef(ref);
+    });
+  });
+}
+all('dialog.sheet').forEach(dialog=>{
+  all('.dismiss',dialog).forEach(btn=>btn.addEventListener('click',()=>dialog.close()));
+  dialog.addEventListener('click',event=>{
+    if(event.target!==dialog)return;
+    const rect=dialog.getBoundingClientRect();
+    if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)dialog.close();
+  });
+});
+one('#detalle').addEventListener('click',event=>{
+  if(allowNative(event))return;
+  sheet.close();
+  const target=document.getElementById(event.currentTarget.hash.slice(1));
+  expandReference(target);
+  requestAnimationFrame(()=>one('button',target).focus({preventScroll:true}));
+});
+one('#copiar-ruta').addEventListener('click',async()=>{
+  const text=one('#ruta');
+  try{
+    await navigator.clipboard.writeText(text.textContent);
+    updateFeedback(sheet,'Referencia copiada');
+  }catch{
+    getSelection().selectAllChildren(text);
+    updateFeedback(sheet,'Texto seleccionado. Usa el comando de copiar.');
+  }
+});
+
+// Keep drafts entirely in the current document. No form submission or storage.
+const fields=all('.fields textarea');
+const manual=one('.manual',task);
+const copyTask=one('#copiar-tarea');
+task.addEventListener('input',()=>{
+  manual.hidden=true;
+  updateFeedback(task,'');
+  one('span',copyTask).textContent=fields.some(f=>f.value.trim())?'Copiar tarea':'Copiar plantilla';
+});
+copyTask.addEventListener('click',async()=>{
+  const text=fields.map(f=>'## '+f.labels[0].textContent+'\n'+f.value.trim()).join('\n\n');
+  try{
+    await navigator.clipboard.writeText(text);
+    manual.hidden=true;
+    updateFeedback(task,'Copiado al portapapeles');
+    if(task.scrollHeight>task.clientHeight)task.scrollTop=task.scrollHeight;
+  }catch{
+    const area=one('textarea',manual);
+    manual.hidden=false;
+    area.value=text;
+    area.focus();
+    area.setSelectionRange(0,text.length,'backward');
+    area.scrollTop=0;
+    manual.scrollTop=0;
+  }
+});
